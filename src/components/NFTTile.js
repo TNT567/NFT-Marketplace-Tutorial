@@ -21,6 +21,15 @@ function NFTTile (data) {
                 <p className="display-inline">
                     {data.data.description}
                 </p>
+                {data.data.isAuction ? (
+                    <div className="mt-2 text-yellow-300 font-bold">
+                        Bid: {data.data.price} ETH
+                    </div>
+                ) : (
+                    <div className="mt-2 text-green-300 font-bold">
+                        Price: {data.data.price} ETH
+                    </div>
+                )}
             </div>
         </div>
         </Link>

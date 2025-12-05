@@ -5,8 +5,9 @@ import "hardhat/console.sol";
 import "@openzeppelin/contracts/utils/Counters.sol";
 import "@openzeppelin/contracts/token/ERC721/extensions/ERC721URIStorage.sol";
 import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
+import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 
-contract NFTMarketplace is ERC721URIStorage {
+contract NFTMarketplace is ERC721URIStorage, ReentrancyGuard {
 
     using Counters for Counters.Counter;
     //_tokenIds variable has the most recent minted tokenId
@@ -27,6 +28,16 @@ contract NFTMarketplace is ERC721URIStorage {
         bool currentlyListed;
     }
 
+    struct Auction {
+        uint256 tokenId;
+        address payable seller;
+        uint256 startingPrice;
+        uint256 highestBid;
+        address payable highestBidder;
+        uint256 endTime;
+        bool active;
+    }
+
     //the event emitted when a token is successfully listed
     event TokenListedSuccess (
         uint256 indexed tokenId,
@@ -36,8 +47,32 @@ contract NFTMarketplace is ERC721URIStorage {
         bool currentlyListed
     );
 
+    event AuctionCreated(
+        uint256 indexed tokenId,
+        address seller,
+        uint256 startingPrice,
+        uint256 endTime
+    );
+
+    event AuctionBid(
+        uint256 indexed tokenId,
+        address bidder,
+        uint256 bidAmount
+    );
+
+    event AuctionEnded(
+        uint256 indexed tokenId,
+        address winner,
+        uint256 amount
+    );
+
+    event AuctionCancelled(
+        uint256 indexed tokenId
+    );
+
     //This mapping maps tokenId to token info and is helpful when retrieving details about a tokenId
     mapping(uint256 => ListedToken) private idToListedToken;
+    mapping(uint256 => Auction) private idToAuction;
 
     constructor() ERC721("NFTMarketplace", "NFTM") {
         owner = payable(msg.sender);
@@ -81,6 +116,142 @@ contract NFTMarketplace is ERC721URIStorage {
         createListedToken(newTokenId, price);
 
         return newTokenId;
+    }
+
+    function createTokenAuction(string memory tokenURI, uint256 startingPrice, uint256 duration) public payable returns (uint) {
+        _tokenIds.increment();
+        uint256 newTokenId = _tokenIds.current();
+        _safeMint(msg.sender, newTokenId);
+        _setTokenURI(newTokenId, tokenURI);
+        createAuction(newTokenId, startingPrice, duration);
+        return newTokenId;
+    }
+
+    function createAuction(uint256 tokenId, uint256 startingPrice, uint256 duration) public {
+        require(ownerOf(tokenId) == msg.sender, "Only owner can start auction");
+        require(duration > 0, "Duration must be greater than 0");
+        
+        idToAuction[tokenId] = Auction(
+            tokenId,
+            payable(msg.sender),
+            startingPrice,
+            0,
+            payable(address(0)),
+            block.timestamp + duration,
+            true
+        );
+        
+        // Ensure it is not listed as fixed price
+        if(idToListedToken[tokenId].currentlyListed) {
+            idToListedToken[tokenId].currentlyListed = false;
+        }
+        
+        // Transfer NFT to contract
+        _transfer(msg.sender, address(this), tokenId);
+        
+        emit AuctionCreated(tokenId, msg.sender, startingPrice, block.timestamp + duration);
+    }
+
+    function bid(uint256 tokenId) public payable nonReentrant {
+        Auction storage auction = idToAuction[tokenId];
+        require(auction.active, "Auction not active");
+        require(block.timestamp < auction.endTime, "Auction ended");
+        require(msg.value > auction.highestBid && msg.value >= auction.startingPrice, "Bid too low");
+
+        if (auction.highestBid > 0) {
+            // Refund previous bidder
+            auction.highestBidder.transfer(auction.highestBid);
+        }
+
+        auction.highestBid = msg.value;
+        auction.highestBidder = payable(msg.sender);
+        
+        emit AuctionBid(tokenId, msg.sender, msg.value);
+    }
+
+    function endAuction(uint256 tokenId) public nonReentrant {
+        Auction storage auction = idToAuction[tokenId];
+        require(auction.active, "Auction not active");
+        require(block.timestamp >= auction.endTime, "Auction not ended yet");
+        require(msg.sender == auction.seller || msg.sender == auction.highestBidder || msg.sender == address(this), "Not authorized");
+
+        auction.active = false;
+
+        if (auction.highestBid > 0) {
+            // Transfer NFT to winner
+            _transfer(address(this), auction.highestBidder, tokenId);
+            // Transfer funds to seller
+            auction.seller.transfer(auction.highestBid);
+            
+            // Also create a ListedToken entry for the new owner but not listed, so it shows in their profile
+             idToListedToken[tokenId] = ListedToken(
+                tokenId,
+                payable(address(this)),
+                auction.highestBidder,
+                0,
+                false
+            );
+            
+            emit AuctionEnded(tokenId, auction.highestBidder, auction.highestBid);
+        } else {
+            // No bids, return NFT to seller
+            _transfer(address(this), auction.seller, tokenId);
+             idToListedToken[tokenId] = ListedToken(
+                tokenId,
+                payable(address(this)),
+                auction.seller,
+                0,
+                false
+            );
+            emit AuctionEnded(tokenId, address(0), 0);
+        }
+    }
+
+    function cancelAuction(uint256 tokenId) public nonReentrant {
+        Auction storage auction = idToAuction[tokenId];
+        require(auction.active, "Auction not active");
+        require(msg.sender == auction.seller, "Only seller can cancel");
+        require(auction.highestBid == 0, "Cannot cancel if bids exist");
+
+        auction.active = false;
+        _transfer(address(this), auction.seller, tokenId);
+        
+        idToListedToken[tokenId] = ListedToken(
+                tokenId,
+                payable(address(this)),
+                auction.seller,
+                0,
+                false
+            );
+
+        emit AuctionCancelled(tokenId);
+    }
+    
+    function getActiveAuctions() public view returns (Auction[] memory) {
+        uint totalItemCount = _tokenIds.current();
+        uint itemCount = 0;
+        uint currentIndex = 0;
+
+        for(uint i = 0; i < totalItemCount; i++) {
+            if (idToAuction[i + 1].active) {
+                itemCount += 1;
+            }
+        }
+
+        Auction[] memory items = new Auction[](itemCount);
+        for(uint i = 0; i < totalItemCount; i++) {
+            if (idToAuction[i + 1].active) {
+                uint currentId = i + 1;
+                Auction storage currentItem = idToAuction[currentId];
+                items[currentIndex] = currentItem;
+                currentIndex += 1;
+            }
+        }
+        return items;
+    }
+    
+    function getAuctionForId(uint256 tokenId) public view returns (Auction memory) {
+        return idToAuction[tokenId];
     }
 
     function createListedToken(uint256 tokenId, uint256 price) private {

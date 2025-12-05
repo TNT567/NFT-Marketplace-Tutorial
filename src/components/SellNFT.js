@@ -7,6 +7,8 @@ import { useLocation } from "react-router";
 export default function SellNFT () {
     const [formParams, updateFormParams] = useState({ name: '', description: '', price: ''});
     const [fileURL, setFileURL] = useState(null);
+    const [saleType, setSaleType] = useState("Fixed");
+    const [duration, setDuration] = useState("24");
     const ethers = require("ethers");
     const [message, updateMessage] = useState('');
     const location = useLocation();
@@ -96,7 +98,13 @@ export default function SellNFT () {
             listingPrice = listingPrice.toString()
 
             //actually create the NFT
-            let transaction = await contract.createToken(metadataURL, price, { value: listingPrice })
+            let transaction;
+            if (saleType === "Fixed") {
+                transaction = await contract.createToken(metadataURL, price, { value: listingPrice })
+            } else {
+                const durationInSeconds = Math.floor(parseFloat(duration) * 3600);
+                transaction = await contract.createTokenAuction(metadataURL, price, durationInSeconds);
+            }
             await transaction.wait()
 
             alert("Successfully listed your NFT!");
@@ -126,9 +134,28 @@ export default function SellNFT () {
                     <textarea className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline" cols="40" rows="5" id="description" type="text" placeholder="Axie Infinity Collection" value={formParams.description} onChange={e => updateFormParams({...formParams, description: e.target.value})}></textarea>
                 </div>
                 <div className="mb-6">
-                    <label className="block text-purple-500 text-sm font-bold mb-2" htmlFor="price">Price (in ETH)</label>
+                    <label className="block text-purple-500 text-sm font-bold mb-2">Sale Type</label>
+                    <div className="flex gap-4">
+                        <label className="inline-flex items-center">
+                            <input type="radio" className="form-radio" name="saleType" value="Fixed" checked={saleType === "Fixed"} onChange={() => setSaleType("Fixed")} />
+                            <span className="ml-2">Fixed Price</span>
+                        </label>
+                        <label className="inline-flex items-center">
+                            <input type="radio" className="form-radio" name="saleType" value="Auction" checked={saleType === "Auction"} onChange={() => setSaleType("Auction")} />
+                            <span className="ml-2">Auction</span>
+                        </label>
+                    </div>
+                </div>
+                <div className="mb-6">
+                    <label className="block text-purple-500 text-sm font-bold mb-2" htmlFor="price">{saleType === 'Fixed' ? 'Price (in ETH)' : 'Starting Price (in ETH)'}</label>
                     <input className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline" type="number" placeholder="Min 0.01 ETH" step="0.01" value={formParams.price} onChange={e => updateFormParams({...formParams, price: e.target.value})}></input>
                 </div>
+                {saleType === 'Auction' && (
+                <div className="mb-6">
+                    <label className="block text-purple-500 text-sm font-bold mb-2" htmlFor="duration">Duration (hours)</label>
+                    <input className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline" type="number" placeholder="24" value={duration} onChange={e => setDuration(e.target.value)}></input>
+                </div>
+                )}
                 <div>
                     <label className="block text-purple-500 text-sm font-bold mb-2" htmlFor="image">Upload Image (&lt;500 KB)</label>
                     <input type={"file"} onChange={OnChangeFile}></input>
